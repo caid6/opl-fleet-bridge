@@ -204,10 +204,22 @@ cache_store_atomic() {
 cp -R "$link/bundle"/{dist,vendor,package.json} "$resources/link-host/"
 node -e 'console.log(JSON.stringify({appVersion:process.argv[1],appBuild:process.argv[2]}))' "$version" "$build" > "$resources/link-host/build-info.json"
 
+try_strip_prebuilt() {
+    local target="$1" work_copy="${1}.work.$$" tmp_out="${1}.stripped.$$"
+    /bin/cp "$target" "$work_copy"
+    /usr/bin/codesign --remove-signature "$work_copy" 2>/dev/null || true
+    if /usr/bin/strip -x "$work_copy" -o "$tmp_out" 2>/dev/null && [[ -s "$tmp_out" ]]; then
+        chmod 755 "$tmp_out"
+        /bin/mv -f "$tmp_out" "$target"
+    fi
+    /bin/rm -f "$tmp_out" "$work_copy"
+}
+
 if [[ -n "${OPL_BRIDGE_NODE_BINARY:-}" ]]; then
     test -x "$OPL_BRIDGE_NODE_BINARY"
     verify_arches "$OPL_BRIDGE_NODE_BINARY" "${build_archs[@]}"
     install -m 755 "$OPL_BRIDGE_NODE_BINARY" "$helpers/node"
+    try_strip_prebuilt "$helpers/node"
 else
     base="${https_scheme}://nodejs.org/dist/v$node_version"
     cached_shasums="$runtime_cache/node-v${node_version}-SHASUMS256.txt"
@@ -244,6 +256,7 @@ else
             cache_store_atomic "$node_archive_path" "$cached_node_archive"
         fi
         tar -xzf "$node_archive_path" -C "$staging" "${archive%.tar.gz}/bin/node"
+        try_strip_prebuilt "$staging/${archive%.tar.gz}/bin/node"
         node_inputs+=("$staging/${archive%.tar.gz}/bin/node")
     done
     if [[ ${#node_inputs[@]} -eq 1 ]]; then
@@ -252,10 +265,7 @@ else
         /usr/bin/lipo -create "${node_inputs[@]}" -output "$helpers/node"
         chmod 755 "$helpers/node"
     fi
-    verify_arches "$helpers/node" "${build_archs[@]}"
 fi
-/usr/bin/codesign --remove-signature "$helpers/node" 2>/dev/null || true
-/usr/bin/strip -x "$helpers/node"
 verify_arches "$helpers/node" "${build_archs[@]}"
 
 # Build standalone signed on-demand opl-crossdesk-host-darwin-{arm64,x64}.tar.zst archives
@@ -301,8 +311,7 @@ if [[ "${OPL_BRIDGE_SKIP_CROSSDESK_HOST:-0}" != 1 && -f "$crossdesk_manifest" ]]
             test -n "$cd_bin"
             /usr/bin/lipo "$cd_bin" -verify_arch "$build_arch"
             install -m 755 "$cd_bin" "$cd_pack_dir/opl-crossdesk-host"
-            /usr/bin/codesign --remove-signature "$cd_pack_dir/opl-crossdesk-host" 2>/dev/null || true
-            /usr/bin/strip -x "$cd_pack_dir/opl-crossdesk-host"
+            try_strip_prebuilt "$cd_pack_dir/opl-crossdesk-host"
             sign "$cd_pack_dir/opl-crossdesk-host"
             /usr/bin/codesign --verify --strict "$cd_pack_dir/opl-crossdesk-host"
             if [[ "$build_arch" == "$host_uname_arch" ]]; then
